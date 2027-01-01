@@ -1,0 +1,7 @@
+# Safaricom cannot send a Supabase login, so the two callbacks check a secret token instead.
+[functions.paybill-c2b]
+verify_jwt = false
+[functions.loan-payout-result]
+verify_jwt = false
+[functions.loan-payout]
+verify_jwt = true
