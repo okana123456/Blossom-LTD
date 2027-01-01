@@ -55,13 +55,13 @@ const get=(t,id)=>D[t].get(id);
 let memo=new Map(); const stale=()=>{X=null;memo=new Map();};
 /* The branch filter lives here, once. Every tab reads through all() or ix(), so every tab follows it. */
 const branchOf=(t,r)=>t==='groups'||t==='staff'||t==='expenses'?r.branch_id:get('groups',t==='payouts'?get('loans',r.loan_id)?.group_id:r.group_id)?.branch_id;
-const shown=(t,r)=>{if(r.status==='deleted'||r.voided||r.deleted) return false;if(!F.branch||t==='branches') return true;const b=branchOf(t,r);return b===F.branch||(t==='staff'&&!b)||(t==='paybill'&&!r.group_id);};
+const shown=(t,r)=>{if(r.status==='deleted'||r.voided||r.deleted) return false;const at=F.branch||(sees()?'':D.me.branch_id);if(!at||t==='branches') return true;const b=branchOf(t,r);if(t==='staff'&&!b) return !['admin','ceo'].includes(r.role)&&[...D.groups.values()].some(g=>g.officer_id===r.id&&g.branch_id===at&&g.status!=='deleted');return b===at||(t==='paybill'&&!r.group_id);};
 function all(t){let a=memo.get(t);if(!a) memo.set(t,a=[...D[t].values()].filter(r=>shown(t,r)));return [...a];}
 const openBranches=()=>[...D.branches.values()].filter(b=>b.status==='active').sort((a,b)=>a.name.localeCompare(b.name));
-const multi=()=>D.branches.size>1, brName=id=>esc(get('branches',id)?.name||'All branches');
+const brName=id=>esc(get('branches',id)?.name||'All branches');
 function setBranch(b){
   F.branch=b; store.set('branch_'+D.me.id,b); for(const k of ['memGrp','savGrp','repGrp','aprGrp','arGrp','cmpGrp','rptGrp','dashOff','lnOff','arOff','cmpOff','rptOff']) delete F[k];
-  for(const k in F) if(k.startsWith('p_')) F[k]=0; stale(); if(view==='profile') view='members'; shellBadges(); page();
+  for(const k in F){ if(k.startsWith('p_')) F[k]=0; else if(/^(grp|mem|sav|rep|apl|ln|pb|cmp|st)Q$/.test(k)) delete F[k]; } stale(); if(view==='profile') view='members'; if($('br')) $('br').value=b; shellBadges(); page();
 }
 // Built once per data change, then shared by every tab.
 function ix(){
@@ -87,7 +87,7 @@ const boss=()=>['admin','ceo'].includes(D.me.role), lead=()=>boss()||D.me.role==
 // Approving is assigned person by person. A branch manager approves only what an administrator ticked.
 const APPROVE=['approve_members','approve_collections','approve_loans','disburse'];
 const can=a=>boss()||(D.me.role==='branch_manager'?(a==='correct'?!!D.me.perms?.approve_collections:APPROVE.includes(a)?!!D.me.perms?.[a]:a!=='admin'):!!D.me.perms?.[a]);
-const canView=v=>({approvals:can('approve_members')||can('approve_loans'),repayment_approvals:can('approve_collections'),savings_approvals:can('approve_collections'),paybill:can('manage_paybill'),expenses:can('manage'),accounting:can('manage'),reports:can('view_reports'),staff:boss(),settings:boss(),audit:sees(),meeting:can('record_savings')||can('record_repayments')}[v]??true);
+const canView=v=>({approvals:can('approve_members')||can('approve_loans'),repayment_approvals:can('approve_collections'),savings_approvals:can('approve_collections'),paybill:can('manage_paybill'),expenses:can('manage'),accounting:can('manage'),reports:can('view_reports'),branches:boss(),staff:boss(),settings:boss(),audit:sees(),meeting:can('record_savings')||can('record_repayments')}[v]??true);
 
 /* Device copy, encrypted. Signing out removes the key, so the copy cannot be read, but the same person's next sign-in downloads only changes. */
 const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('blossom',1);r.onupgradeneeded=()=>r.result.createObjectStore('s');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
@@ -218,10 +218,40 @@ async function excel(name,rows){if(!rows.length) return toast('No data to export
 
 /* ── sign-in ── */
 const brand=()=>`<div class="auth-brand"><div class="mark">EB</div><div><h1>Empower to Blossom Ltd</h1><div class="muted" style="font-size:12px">Operational Console</div></div></div>`;
+let installPrompt;
+const appInstalled=()=>navigator.standalone || ['standalone','fullscreen','minimal-ui','window-controls-overlay'].some(mode=>matchMedia('(display-mode: '+mode+')').matches);
+const downloadButton=()=>appInstalled()?'':'<button type="button" class="btn btn-outline btn-block" style="margin:10px 0" data-install onclick="downloadApp()">Download app</button>';
+addEventListener('beforeinstallprompt',event=>{
+  event.preventDefault();
+  installPrompt=event;
+});
+addEventListener('appinstalled',()=>{
+  installPrompt=null;
+  document.querySelectorAll('[data-install]').forEach(button=>button.remove());
+});
+async function downloadApp(){
+  if(installPrompt){
+    const prompt=installPrompt;
+    installPrompt=null;
+    try{
+      await prompt.prompt();
+      return;
+    }catch{
+      // The browser can withdraw a prompt before the button is pressed.
+    }
+  }
+  const ua=navigator.userAgent;
+  const appleMobile=/iPhone|iPad|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  const instructions=appleMobile?'Open this page in Safari. Tap Share → Add to Home Screen, enable Open as Web App if shown, then tap Add.':
+    /Android/.test(ua)?'Open this page in Chrome. Tap ⋮ → Add to Home screen → Install.':
+    /Macintosh/.test(ua)&&/Safari/.test(ua)&&!/Chrome|Edg/.test(ua)?'In Safari, choose File → Add to Dock, then click Add.':
+    'Open this page in Chrome or Edge. Click the install icon in the address bar or choose Install Blossom under Apps in Edge or Cast, save and share in Chrome.';
+  modal('Download app',instructions+' If you already installed Blossom, open it from your apps.',[['Close',closeModal]]);
+}
 function auth(msg='',kind='error'){
   const m={signin:'Sign in to continue.',forgot:'Enter your registered email to receive a reset link. If no email arrives, ask your administrator to reset your password.',update:'Choose a new password for your account.'}[authMode];
   $('app').innerHTML=`<div class="auth-shell"><div class="auth-card">${brand()}<div class="auth-sub">${m}</div>${msg?`<div class="auth-${kind}">${esc(msg)}</div>`:''}<form id="auth">${authMode!=='update'?'<div class="field"><label for="a-e">Email address</label><input id="a-e" type="email" name="email" required autocomplete="username"></div>':''}${authMode==='signin'?pw('Password','password','current-password','',''):authMode==='update'?pw('New password','password')+pw('Type it again','again'):''}<button class="btn btn-primary btn-block">${{signin:'Sign in',forgot:'Send reset link',update:'Update password'}[authMode]}</button></form>
-  <div class="auth-sep"><span>Account assistance</span></div><button class="btn btn-outline btn-block" onclick="authMode='${authMode==='signin'?'forgot':'signin'}';auth()">${authMode==='signin'?'Forgot password':'Back to sign in'}</button>
+  ${downloadButton()}<div class="auth-sep"><span>Account assistance</span></div><button class="btn btn-outline btn-block" onclick="authMode='${authMode==='signin'?'forgot':'signin'}';auth()">${authMode==='signin'?'Forgot password':'Back to sign in'}</button>
   <div class="muted" style="text-align:center;margin-top:10px;font-size:11px">Staff do not self-register. The administrator creates accounts from Staff &amp; Permissions.</div>
   <div style="text-align:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);font-size:10px;color:var(--text-muted)">Powered by <strong>Rudder Research and Data Analytics LTD</strong></div></div></div>`;
   $('auth').onsubmit=async e=>{
@@ -254,19 +284,19 @@ function softRender(){ if(!D||!$('page')) return; if(sees()&&openBranches().leng
 
 /* ── shell: drawn once; opening a tab only replaces the content area ── */
 const NAV=[['dashboard','Dashboard',icon('dash')],['approvals','Approvals',ic(CHECK)],['groups','Groups',icon('groups')],['members','Members',icon('member')],['meeting','Meeting Recorder',icon('meeting')],['compliance','Collection Compliance',icon('report')],['savings','Savings',icon('savings')],['repayments','Repayments',icon('repayments')],['repayment_approvals','Repayment Approvals',icon('repayments')],['savings_approvals','Savings Approvals',icon('savings')],['applications','Loan Applications',icon('order')],['loans','Active Loans',icon('loan')],['arrears','Due & Arrears',ic(CLOCK)],['calculator','Loan Calculator',icon('calc')],['paybill','Paybill Payments',ic(PHONE)],['reconciliation','Remittances',icon('rec')],['expenses','Expenses',icon('expenses')],['accounting','Accounting',icon('accounting')],['reports','Reports',icon('report')]];
-const ADMIN=[['staff','Staff & Permissions',icon('staff')],['settings','Settings',icon('settings')],['audit','Audit Log',icon('audit')]];
+const ADMIN=[['branches','Branches',ic('<path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M15 9h2a2 2 0 0 1 2 2v10M8 7h4M8 11h4M8 15h4"/>')],['staff','Staff & Permissions',icon('staff')],['settings','Settings',icon('settings')],['audit','Audit Log',icon('audit')]];
 const TITLES=Object.fromEntries([...NAV,...ADMIN,['profile','Member Profile']]);
 function shell(){
   if(F.branch===undefined) F.branch=store.get('branch_'+D.me.id,'');
-  if(F.branch&&(!sees()||get('branches',F.branch)?.status!=='active'||openBranches().length<2)) F.branch='';
+  if(F.branch&&(!sees()||get('branches',F.branch)?.status!=='active')) F.branch='';
   stale();
   const link=([k,l,i])=>`<a role="button" tabindex="0" data-v="${k}" onclick="go('${k}')" onkeydown="event.key==='Enter'&&go('${k}')"><span class="icn">${i}</span>${esc(l)}<span class="badge b-yellow" data-n="${k}" hidden></span></a>`;
   const admin=ADMIN.filter(n=>canView(n[0]));
   $('app').innerHTML=`<div class="shell"><div class="scrim" id="scrim" onclick="side(false)"></div><aside class="sidebar" id="sidebar"><div class="brand"><div class="mark">EB</div><div><div class="title">${esc(D.settings.business_name)}</div><div class="sub">Operational Console</div></div></div>
   <nav class="nav"><div class="nav-section">Operations</div>${NAV.filter(n=>canView(n[0])).map(link).join('')}${admin.length?'<div class="nav-section">Administration</div>'+admin.map(link).join(''):''}</nav>
-  <div class="sidebar-footer">Paybill ${esc(D.settings.paybill_number)}<br><span style="font-size:10px;opacity:.7">Powered by Rudder Research</span></div></aside>
+  <div class="sidebar-footer">${downloadButton()}Paybill ${esc(D.settings.paybill_number)}<br><span style="font-size:10px;opacity:.7">Powered by Rudder Research</span></div></aside>
   <div class="main"><header class="topbar"><button class="menu-btn" aria-label="Menu" onclick="side()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><h2 id="page-title"></h2>
-  <div class="user">${sees()&&openBranches().length>1?`<select id="br" class="branch-pick" aria-label="Branch" onchange="setBranch(this.value)"><option value="">All branches</option>${opts(openBranches().map(b=>[b.id,b.name]),F.branch)}</select>`:''}<button class="btn-ghost" title="Toggle dark mode" aria-label="Toggle dark mode" onclick="theme(true)">${icon('theme')}</button><button class="btn-ghost" title="Refresh figures" aria-label="Refresh figures" onclick="sync({quiet:false}).then(softRender)">↻</button>
+  <div class="user">${sees()?`<select id="br" class="branch-pick" aria-label="Branch" onchange="setBranch(this.value)"><option value="">All branches</option>${opts(openBranches().map(b=>[b.id,b.name]),F.branch)}</select>`:''}<button class="btn-ghost" title="Toggle dark mode" aria-label="Toggle dark mode" onclick="theme(true)">${icon('theme')}</button><button class="btn-ghost" title="Refresh figures" aria-label="Refresh figures" onclick="sync({quiet:false}).then(softRender)">↻</button>
   <button class="btn-ghost" title="Edit your profile" onclick="editProfile()" style="display:flex;align-items:center;gap:8px"><div style="text-align:right"><div class="name">${esc(D.me.full_name)}</div><div class="role">${ROLES[D.me.role]}${D.me.branch_id?` · ${brName(D.me.branch_id)}`:''}</div></div><div class="av">${esc(initials(D.me.full_name))}</div></button>
   <button class="btn-ghost" title="Sign out" aria-label="Sign out" onclick="signOut()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button></div></header><div class="content" id="page"></div>
   <nav class="bottom-nav">${[['dashboard','Home','dash'],['groups','Groups','groups'],['meeting','Meeting','meeting'],['loans','Loans','loan']].filter(n=>canView(n[0])).map(n=>`<a data-v="${n[0]}" onclick="go('${n[0]}')">${icon(n[2])}<span>${n[1]}</span></a>`).join('')}</nav></div></div>`;

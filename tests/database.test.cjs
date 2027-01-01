@@ -8,7 +8,7 @@ const user=async e=>(await Q('insert into auth.users(email,password) values($1,$
 (async()=>{
   const adm=await user('admin@x.co');await Q(`select bl_make_admin('admin@x.co','Test Admin')`);
   const o1=await user('o1@x.co'),o2=await user('o2@x.co'),out=await user('stranger@x.co');
-  const s1=(await go(adm,'staff',{auth_user_id:o1,email:'o1@x.co',full_name:'Officer One',role:'loan_officer'})).id,s2=(await go(adm,'staff',{auth_user_id:o2,email:'o2@x.co',full_name:'Officer Two',role:'loan_officer'})).id;
+  const br=(await Q('select id from bl_branches'))[0].id,s1=(await go(adm,'staff',{branch_id:br,auth_user_id:o1,email:'o1@x.co',full_name:'Officer One',role:'loan_officer'})).id,s2=(await go(adm,'staff',{branch_id:br,auth_user_id:o2,email:'o2@x.co',full_name:'Officer Two',role:'loan_officer'})).id;
   const g1=(await go(adm,'group',{group_number:1,name:'Umoja',officer_id:s1,meeting_day:'Monday'})).id,g2=(await go(adm,'group',{group_number:2,name:'Tumaini',officer_id:s2})).id;
   const kin=[{full_name:'Kin',phone:'0700000000'}],M=async(u,n,g,x={})=>(await go(u,'member',{full_name:n,national_id:String(n.length*1111+n.charCodeAt(0)),phone:'0712345678',group_id:g,next_of_kin:kin,confirm:true,...x})).id;
   // rules enforced by the database

@@ -26,7 +26,9 @@ Anything paid above a loan's balance goes to the member's savings.
 
 ## Branches
 Settings > Branches adds branches. Each group belongs to one branch; its members, loans and savings follow it.
-Administrators pick a branch at the top of any screen and every tab follows. A branch manager given a branch sees only that branch.
+Administrators pick a branch at the top of any screen and every tab follows. A branch manager or supervisor sees only their branch; a loan officer sees their own groups in it.
+Unmatched Paybill payments have no member yet, so they show under every branch. Settings are shared by all branches.
+A database set up before branches replaced teams needs `supabase/02-branches-replace-teams.sql` once.
 
 ## Who approves
 Administrators assign approvals to named people in Staff & Permissions > Assign: groups and members, savings and repayments, loans, disbursement.

@@ -6,6 +6,7 @@ create sequence bl_loan_seq;
 
 create table bl_branches(
   id uuid primary key default gen_random_uuid(), name text not null, location text, phone text,
+  email text, manager_name text, address text, notes text,
   status text not null default 'active' check(status in('active','closed')),
   created_at timestamptz not null default now(), updated_at timestamptz not null default now());
 create unique index bl_branches_name on bl_branches(lower(name));
@@ -16,7 +17,7 @@ create table bl_staff(
   full_name text not null, email text not null unique, phone text,
   role text not null check(role in('ceo','admin','branch_manager','supervisor','loan_officer')),
   branch_id uuid references bl_branches,   -- empty = works across all branches
-  team_name text, status text not null default 'active' check(status in('active','inactive')),
+  status text not null default 'active' check(status in('active','inactive')),
   perms jsonb not null default '{"record_savings":true,"record_repayments":true,"submit_loans":true}',
   created_at timestamptz not null default now(), updated_at timestamptz not null default now());
 
@@ -144,7 +145,7 @@ create unique index on bl_payouts(loan_id) where status in('queued','sent','paid
 
 create table bl_audit(
   id bigint generated always as identity primary key, staff_id uuid, staff_name text, action text not null,
-  entity text, entity_id text, detail jsonb, created_at timestamptz not null default now());
+  branch_id uuid references bl_branches, entity text, entity_id text, detail jsonb, created_at timestamptz not null default now());
 
 create table bl_pulse(id int primary key default 1 check(id=1), at timestamptz not null default now());
 insert into bl_pulse default values;
@@ -152,7 +153,7 @@ insert into bl_pulse default values;
 create table bl_device_keys(staff_id uuid primary key references bl_staff on delete cascade,
   key text not null default replace(gen_random_uuid()::text||gen_random_uuid()::text,'-',''));
 
-create index on bl_groups(officer_id); create index on bl_members(group_id);
+create index on bl_groups(officer_id); create index on bl_groups(branch_id); create index on bl_audit(branch_id,id); create index on bl_members(group_id);
 create index on bl_loans(member_id); create index on bl_loans(group_id);
 create index on bl_repayments(paid_on); create index on bl_repayments(loan_id); create index on bl_repayments(member_id); create index on bl_repayments(group_id);
 create index on bl_savings(saved_on); create index on bl_savings(member_id); create index on bl_savings(group_id); create index on bl_savings(repayment_id);
@@ -185,9 +186,8 @@ create function bl_my_branch() returns uuid language sql stable security definer
 $$ select branch_id from bl_staff where auth_user_id=auth.uid() and status='active' $$;
 create function bl_scope_groups() returns setof uuid language sql stable security definer set search_path=public as $$
   select g.id from bl_groups g join bl_staff me on me.auth_user_id=auth.uid() and me.status='active'
-  left join bl_staff o on o.id=g.officer_id
   where me.role in('admin','ceo') or (me.role='branch_manager' and (me.branch_id is null or g.branch_id=me.branch_id)) or g.officer_id=me.id or g.created_by=me.id and g.officer_id is null
-     or (me.role='supervisor' and nullif(lower(trim(me.team_name)),'')=lower(trim(o.team_name))) $$;
+     or (me.role='supervisor' and g.branch_id=me.branch_id) $$;
 
 do $$ declare t text; begin
   foreach t in array array['branches','staff','settings','products','groups','members','loans','meetings','repayments','savings','fees','remittances','expenses','paybill','payouts','audit'] loop
@@ -217,9 +217,27 @@ declare m uuid:=bl_me(); begin
   return m; end $$;
 create function bl__need_group(p_group uuid) returns void language plpgsql stable security definer set search_path=public as $$ begin
   if p_group is null or not exists(select 1 from bl_scope_groups() x where x=p_group) then raise exception 'That group is not in your portfolio.'; end if; end $$;
+-- Which branch a record belongs to, so the Audit Log follows the branch filter too.
+create function bl__entity_branch(p_entity text,p_id text,p_detail jsonb) returns uuid language plpgsql stable security definer set search_path=public as $$
+declare k text:=coalesce(p_id,p_detail->'ids'->>0); g uuid; begin
+  if k is null then return null; end if;
+  if p_entity='loan' then select group_id into g from bl_loans where code=k or id::text=k;
+  elsif p_entity='paybill' then select group_id into g from bl_paybill where id::text=k or trans_id=k;
+  elsif k !~ '^[0-9a-f]{8}-[0-9a-f-]{27}$' then return null;
+  elsif p_entity='branch' then return k::uuid;
+  elsif p_entity='staff' then return (select branch_id from bl_staff where id=k::uuid);
+  elsif p_entity='expense' then return (select branch_id from bl_expenses where id=k::uuid);
+  elsif p_entity='group' then g:=k::uuid;
+  elsif p_entity='member' then select group_id into g from bl_members where id=k::uuid;
+  elsif p_entity in('saving','savings') then select group_id into g from bl_savings where id=k::uuid;
+  elsif p_entity='repayment' then select group_id into g from bl_repayments where id=k::uuid;
+  elsif p_entity='remittance' then select group_id into g from bl_remittances where id=k::uuid;
+  elsif p_entity='meeting' then select group_id into g from bl_meetings where id=k::uuid;
+  elsif p_entity='payout' then select l.group_id into g from bl_payouts o join bl_loans l on l.id=o.loan_id where o.id=k::uuid; end if;
+  return (select branch_id from bl_groups where id=g); end $$;
 create function bl__log(p_action text,p_entity text,p_id text,p_detail jsonb default null) returns void language sql security definer set search_path=public as $$
-  insert into bl_audit(staff_id,staff_name,action,entity,entity_id,detail)
-  select s.id,coalesce(s.full_name,'M-Pesa'),p_action,p_entity,p_id,p_detail from (select 1) x left join bl_staff s on s.id=bl_me();
+  insert into bl_audit(staff_id,staff_name,action,branch_id,entity,entity_id,detail)
+  select s.id,coalesce(s.full_name,'M-Pesa'),p_action,bl__entity_branch(p_entity,p_id,p_detail),p_entity,p_id,p_detail from (select 1) x left join bl_staff s on s.id=bl_me();
   update bl_pulse set at=now() $$;
 create function bl__date(p text) returns date language plpgsql stable set search_path=public as $$
 declare d date:=coalesce(nullif(p,'')::date,bl_today()); begin
@@ -360,12 +378,12 @@ exception when unique_violation then get stacked diagnostics c=constraint_name;
 create function bl_a_branch(p jsonb) returns jsonb language plpgsql security definer set search_path=public as $$
 declare me uuid:=bl__need('admin'); b uuid:=nullif(p->>'id','')::uuid; st text:=coalesce(nullif(p->>'status',''),'active'); begin
   if coalesce(trim(p->>'name'),'')='' then raise exception 'Branch name is required.'; end if;
-  if b is null then insert into bl_branches(name,location,phone) values(trim(p->>'name'),p->>'location',p->>'phone') returning id into b;
+  if b is null then insert into bl_branches(name,location,phone,email,manager_name,address,notes) values(trim(p->>'name'),p->>'location',p->>'phone',p->>'email',p->>'manager_name',p->>'address',p->>'notes') returning id into b;
   else
     if st='closed' and exists(select 1 from bl_groups where branch_id=b and status in('active','pending')) then raise exception 'Move this branch''s groups to another branch before closing it.'; end if;
     if st='closed' and exists(select 1 from bl_staff where branch_id=b and status='active') then raise exception 'Move this branch''s staff to another branch before closing it.'; end if;
     if st='closed' and not exists(select 1 from bl_branches where id<>b and status='active') then raise exception 'At least one branch must stay open.'; end if;
-    update bl_branches set name=trim(p->>'name'),location=p->>'location',phone=p->>'phone',status=st where id=b; end if;
+    update bl_branches set name=trim(p->>'name'),location=p->>'location',phone=p->>'phone',email=p->>'email',manager_name=p->>'manager_name',address=p->>'address',notes=p->>'notes',status=st where id=b; end if;
   perform bl__log('save_branch','branch',b::text,p); return jsonb_build_object('id',b);
 exception when unique_violation then raise exception 'A branch with that name already exists.'; end $$;
 
@@ -679,14 +697,16 @@ declare me uuid:=bl__need('manage'); i uuid:=nullif(p->>'id','')::uuid; e bl_exp
 
 create function bl_a_staff(p jsonb) returns jsonb language plpgsql security definer set search_path=public as $$
 declare me uuid:=bl__need('admin'); i uuid:=nullif(p->>'id','')::uuid; begin
+  if nullif(p->>'branch_id','') is not null and not exists(select 1 from bl_branches where id=(p->>'branch_id')::uuid and status='active') then raise exception 'That branch is closed.'; end if;
+  if p->>'role' in('supervisor','loan_officer') and (i is null or p?'branch_id') and nullif(p->>'branch_id','') is null then raise exception 'Select the branch this person works in.'; end if;
   if i is null then
     if not exists(select 1 from auth.users where id=(p->>'auth_user_id')::uuid and lower(email)=lower(p->>'email')) then raise exception 'The sign-in account could not be verified. If this email already has an account, link it from the SQL Editor.'; end if;
-    insert into bl_staff(auth_user_id,full_name,email,phone,role,team_name,branch_id) values((p->>'auth_user_id')::uuid,trim(p->>'full_name'),lower(p->>'email'),p->>'phone',p->>'role',nullif(p->>'team_name',''),nullif(p->>'branch_id','')::uuid) returning id into i;
+    insert into bl_staff(auth_user_id,full_name,email,phone,role,branch_id) values((p->>'auth_user_id')::uuid,trim(p->>'full_name'),lower(p->>'email'),p->>'phone',p->>'role',nullif(p->>'branch_id','')::uuid) returning id into i;
   else
     if i=me and (coalesce(p->>'status','active')<>'active' or p->>'role' not in('admin','ceo')) then raise exception 'You cannot remove your own administrator access.'; end if;
     if nullif(p->>'branch_id','') is not null and exists(select 1 from bl_groups where officer_id=i and status in('active','pending') and branch_id<>(p->>'branch_id')::uuid) then raise exception 'This person still has groups in another branch. Transfer their book first.'; end if;
     update bl_staff set branch_id=case when p?'branch_id' then nullif(p->>'branch_id','')::uuid else branch_id end,full_name=coalesce(nullif(p->>'full_name',''),full_name),phone=coalesce(p->>'phone',phone),role=coalesce(p->>'role',role),
-      team_name=case when p?'team_name' then nullif(p->>'team_name','') else team_name end,status=coalesce(p->>'status',status),perms=coalesce(p->'perms',perms) where id=i;
+      status=coalesce(p->>'status',status),perms=coalesce(p->'perms',perms) where id=i;
   end if;
   perform bl__log('save_staff','staff',i::text,p); return jsonb_build_object('id',i);
 exception when unique_violation then raise exception 'That email is already a staff account.'; end $$;
