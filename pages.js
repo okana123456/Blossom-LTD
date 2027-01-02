@@ -22,6 +22,7 @@ function period(r,{officer='',group=''}={}){
 }
 
 const PAGES={
+shares:showShares,
 dashboard(){
   const r=range('dash'); if(!needRange(r.start)) return; const off='',p=period(r,{officer:off}),x=ix();
   const due=p.open.filter(l=>pos(l).cat!=='ontrack').sort((a,b)=>pos(b).arrears-pos(a).arrears||pos(a).next.localeCompare(pos(b).next));
@@ -57,7 +58,7 @@ members(){
 profile(){
   const m=get('members',ctx.id); if(!m||!shown('members',m)) return go('members'); const x=ix(),t=F.proTab||'overview',loans=x.loansBy.get(m.id)||[],open=loans.filter(l=>x.pos.has(l.id)),sv=x.savings.filter(s=>s.member_id===m.id&&s.status!=='voided'),rp=x.repayments.filter(r=>r.member_id===m.id&&r.status!=='voided');
   loans.sort((a,b)=>b.created_at.localeCompare(a.created_at));
-  const act_=[m.status==='active'&&can('submit_loans')?`<button class="btn btn-primary" onclick="loanForm('${m.id}')">New loan</button>`:'',open.length&&can('record_repayments')?`<button class="btn btn-outline" onclick="repayForm('${m.id}')">Record repayment</button>`:'',m.status==='active'&&can('record_savings')?`<button class="btn btn-outline" onclick="savingForm('${m.id}')">Record savings</button>`:'',dots(`memberMenu(event,'${m.id}')`)].join('');
+  const act_=[`<button class="btn btn-outline" onclick="memberShares('${m.id}')">Shares</button>`,m.status==='active'&&can('submit_loans')?`<button class="btn btn-primary" onclick="loanForm('${m.id}')">New loan</button>`:'',open.length&&can('record_repayments')?`<button class="btn btn-outline" onclick="repayForm('${m.id}')">Record repayment</button>`:'',m.status==='active'&&can('record_savings')?`<button class="btn btn-outline" onclick="savingForm('${m.id}')">Record savings</button>`:'',dots(`memberMenu(event,'${m.id}')`)].join('');
   render(`<button class="btn btn-ghost" onclick="go('members')">← Back to members</button>`+head(esc(m.full_name),`${nm('groups',m.group_id)} · ID ${esc(m.national_id)} · ${esc(m.phone)}`,act_)+
   (m.status==='exited'?`<div class="note">Left on ${fmtDate(m.exited_on)}. Reason: ${esc(m.exit_reason)}. <a role="button" onclick="exitPrint('${m.id}')">Print exit statement</a></div>`:'')+`<div class="kpi-grid">${kpi('Savings balance',KES(m.savings_balance),'approved','success')}${kpi('Outstanding P + I',KES(sum(open,l=>pos(l).balance)),plural(open.length,'active loan'))}${kpi('Arrears',KES(sum(open,l=>pos(l).arrears)),'as of today',open.some(l=>pos(l).arrears)?'danger':'success')}${kpi('Registration fee',KES(m.registration_fee),m.reg_fee_paid?'Paid':'Not paid',m.reg_fee_paid?'success':'warn')}</div>`+
   tabs('proTab',[['overview','Overview'],['loans',`Loans (${loans.length})`],['repayments',`Repayments (${rp.length})`],['savings',`Savings (${sv.length})`]],t)+
@@ -423,3 +424,148 @@ function todayMeetings(off){
 const auditWho=a=>{const t={member:'members',group:'groups',staff:'staff',branch:'branches',repayment:'repayments',saving:'savings'}[a.entity],x=t&&get(t,a.entity_id);return esc(x?.full_name||x?.name||(x?.member_id&&get('members',x.member_id)?.full_name)||a.detail?.name||(/^BL-/.test(a.entity_id||'')?a.entity_id:a.entity));};
 
 function resetPw(id){const s=get('staff',id);modal('Reset password',`<form id="f"><p style="margin-top:0">Set a new password for <b>${esc(s.full_name)}</b> (${esc(s.email)}). Give it to them directly, and ask them to change it from their profile.</p>${pw('New password *','password')}</form>`,[CANCEL,['Reset password',async()=>{if(!formData()) return;const {error}=await sb.rpc('bl_set_password',{p_staff:id,p_password:$('i-password').value});if(error) return toast(friendly(error),'error');closeModal();toast(`New password set for ${s.full_name}.`,'success');},'btn-primary']]);}
+
+// Shares stay outside the savings ledger. Read the selected year only when needed.
+function shareYear(){
+  return Number(F.shareYear || today().slice(0,4));
+}
+async function showShares(){
+  const year=shareYear(), branch=F.branch||null, owner=epoch, state=F;
+  const current=()=>view==='shares' && owner===epoch && F===state && year===shareYear() && branch===(F.branch||null);
+  if(!F.shareBook || F.shareBook.year!==year || F.shareBook.branch!==branch || F.shareBook.asOf!==D.now){
+    const asOf=D.now;
+    if(!F.shareBook || F.shareBook.year!==year || F.shareBook.branch!==branch){
+      render(empty('Loading shares…'));
+    }
+    const {data,error}=await sb.rpc('bl_share_book',{p_year:year,p_branch:branch});
+    if(!current() || asOf!==D.now) return;
+    if(error){
+      render(empty('Unable to load shares',esc(friendly(error)))+'<button class="btn btn-outline" onclick="page()">Retry</button>');
+      return;
+    }
+    F.shareBook={...data,year,branch,asOf};
+  }
+  renderShares();
+}
+function renderShares(){
+  const book=F.shareBook, year=book.year, current=Number(today().slice(0,4));
+  const member=ctx.id && get('members',ctx.id);
+  const visible=row=>{
+    const m=get('members',row.member_id);
+    return m && shown('members',m) && (!ctx.id||ctx.id===m.id) &&
+      matches(F.shareQ,m.full_name,m.national_id,m.phone,get('groups',m.group_id)?.name,row.reference);
+  };
+  const accounts=book.accounts.filter(visible).sort((a,b)=>get('members',a.member_id).full_name.localeCompare(get('members',b.member_id).full_name));
+  const entries=book.entries.filter(visible);
+  const pending=entries.filter(row=>row.status==='pending');
+  const tab=F.shareTab||'balances';
+  const years=Array.from({length:current-Math.min(book.first_year,year)+1},(_,i)=>current-i);
+  const title=member?esc(member.full_name):'Shares & dividends';
+  const add=can('record_savings') && (!ctx.id||member?.status==='active')?
+    '<button class="btn btn-primary" onclick="shareForm()">Record shares</button>':'';
+  const back=member?`<button class="btn btn-outline" onclick="openMember('${member.id}')">Back to member</button>`:'';
+  const filters=`<div class="toolbar"><select aria-label="Calendar year" onchange="set('shareYear',Number(this.value))">${opts(years.map(y=>[y,y]),year)}</select>
+    ${member?'':search('shareQ','Search member, group, ID or reference')}</div>`;
+  const summary=`<div class="kpi-grid">
+    ${kpi('Shares held',KES(sum(accounts,a=>a.held)),'Approved contributions')}
+    ${kpi('Dividends payable',KES(sum(accounts,a=>a.payable)),'Unpaid across all years','warn')}
+    ${kpi(year+' dividends',KES(sum(accounts,a=>a.dividend)),year===current?'Projected at 31 December':'Calculated for the year')}
+  </div>`;
+  const tabsRow=tabs('shareTab',[['balances','Balances'],['entries','Contributions'],['pending',`Pending (${pending.length})`],['dividends','Dividends']],tab);
+  const identify=a=>{
+    const m=get('members',a.member_id);
+    return [mLine(m),nm('groups',m.group_id)];
+  };
+  let columns,rows;
+  if(tab==='balances'){
+    columns=['Member','Group','#Shares held','#Unpaid dividends',''];
+    rows=accounts.map(a=>[...identify(a),KES(a.held),KES(a.payable),
+      member?'':`<button class="btn btn-sm btn-outline" onclick="memberShares('${a.member_id}')">Details</button>`]);
+  }else if(tab==='dividends'){
+    columns=['Member','Group','#Year-end shares','#Dividend','Status',''];
+    rows=accounts.filter(a=>a.balance>0).map(a=>{
+      const status=a.paid_on?badge('Paid','green')+'<div class="sub-line">'+fmtDate(a.paid_on)+' · '+esc(a.method)+' '+esc(a.reference||'')+'</div>':
+        a.approved?badge('Payable','yellow'):badge(year===current?'Projected':'Awaiting approval');
+      const action=boss() && year<current && !a.paid_on && a.dividend>0?
+        `<button class="btn btn-sm btn-outline" onclick="dividendAction('${a.member_id}')">${a.approved?'Record payment':'Approve'}</button>`:'';
+      return [...identify(a),KES(a.balance),KES(a.dividend),status,action];
+    });
+  }else{
+    columns=['Date','Member','Group','#Amount','Method','Recorded by','Status',''];
+    const list=tab==='pending'?pending:entries.filter(a=>Number(a.paid_on.slice(0,4))===year);
+    rows=list.map(a=>[fmtDate(a.paid_on),...identify(a),KES(a.amount),esc(a.method)+'<div class="sub-line">'+esc(a.reference||'')+'</div>',
+      nm('staff',a.recorded_by),badge(a.status,a.status==='approved'?'green':a.status==='pending'?'yellow':'red'),
+      a.status==='pending'&&can('approve_collections')?`<button class="btn btn-sm btn-outline" onclick="reviewShare('${a.id}')">Review</button>`:'']);
+  }
+  const pg=paged('shares',rows);
+  const note=tab==='dividends'?'10% per calendar year, prorated from each payment date through 31 December. Current-year projections assume no further contributions.':
+    tab==='pending'?'Pending contributions from all years.':'';
+  render(head(title,'10% annual dividends on approved shares.',back+add)+filters+summary+tabsRow+
+    (note?`<div class="note">${note}</div>`:'')+table(columns,pg.rows,'No matching records')+pg.bar);
+}
+function memberShares(id){
+  F.shareQ='';
+  F.shareTab='balances';
+  go('shares',{id});
+}
+async function saveShare(action,p,message){
+  if(busy) return;
+  busy=true;
+  const owner=epoch;
+  document.querySelectorAll('.modal-foot button').forEach(b=>b.disabled=true);
+  try{
+    const {error}=await sb.rpc('bl_share_action',{p_action:action,p});
+    if(owner!==epoch) return;
+    if(error) return toast(friendly(error),'error');
+    closeModal();
+    F.shareBook=null;
+    if(action==='record') F.shareTab='pending';
+    toast(message,'success');
+    page();
+  }finally{
+    busy=false;
+    document.querySelectorAll('.modal-foot button').forEach(b=>b.disabled=false);
+  }
+}
+function sharePaymentFields(min=''){
+  return `<div class="grid-2">${inp('Payment date *','date',today(),`type="date" min="${min}" max="${today()}" required`)}
+    ${sel('Method','method',METHODS)}${inp('Transaction code','reference')}</div>`;
+}
+function shareForm(){
+  const pick=picker(ctx.id,m=>m.status==='active',()=>{}), op_id=uid();
+  modal('Record shares',`<form id="f">${pick.html}${inp('Amount (KES) *','amount','','type="number" min="0.01" step="0.01" required')}
+    ${sharePaymentFields()}<div class="helper">Shares earn dividends from the payment date once approved.</div></form>`,
+    [CANCEL,['Record shares',()=>{
+      const d=formData();
+      if(!d) return;
+      if(!d.member_id) return toast('Choose a member from the list.','warn');
+      return saveShare('record',{...d,op_id},'Contribution recorded for approval');
+    },'btn-primary']]);
+  pick.init();
+}
+function reviewShare(id){
+  const a=F.shareBook.entries.find(row=>row.id===id);
+  if(!a) return;
+  const p={id,member_id:a.member_id};
+  modal('Review share contribution',`<b>${nm('members',a.member_id)} · ${KES(a.amount)}</b>
+    <p>${fmtDate(a.paid_on)} · ${esc(a.method)} · ${esc(a.reference||'No reference')}</p>
+    <p>Recorded by ${nm('staff',a.recorded_by)}</p>`,
+    [CANCEL,['Reject',()=>saveShare('reject',p,'Contribution rejected'),'btn-danger'],
+      ['Approve',()=>saveShare('approve',p,'Shares approved'),'btn-primary']]);
+}
+function dividendAction(member_id){
+  const {year,accounts}=F.shareBook, a=accounts.find(row=>row.member_id===member_id);
+  if(!a) return;
+  const p={member_id,year,amount:a.dividend};
+  const label=`${nm('members',member_id)} · ${year} · ${KES(a.dividend)}`;
+  if(!a.approved){
+    return confirmBox('Approve dividend',label+'<br>Approval locks the contributions used for this year and records the dividend as payable.',
+      ()=>saveShare('dividend',p,'Dividend approved and payable'),'btn-primary','Approve');
+  }
+  modal('Record dividend payment',`<form id="f"><p><b>${label}</b></p>
+    ${sharePaymentFields((year+1)+'-01-01')}<div class="helper">Record the full amount already paid to the member.</div></form>`,
+    [CANCEL,['Record payment',()=>{
+      const d=formData();
+      if(d) return saveShare('pay',{...p,...d},'Dividend payment recorded');
+    },'btn-primary']]);
+}
